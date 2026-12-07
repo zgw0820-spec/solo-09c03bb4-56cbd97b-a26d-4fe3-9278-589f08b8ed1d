@@ -1,0 +1,87 @@
+# 分片核对服务 + 本地 Kubernetes 样例端 + 可选一键演示。
+#
+# 快速开始：
+#   docker compose up --build            # 启动 api(:8000) 与 k8s-sample(:8080)
+#   python3 scripts/demo.py              # 宿主机跑演示（默认连 127.0.0.1）
+# 或在容器内跑演示：
+#   docker compose --profile demo run --rm demo
+#
+# 断连恢复的真实进程级演示：
+#   docker compose stop k8s-sample      # 核对 -> pending_verification，上报仍可接收
+#   docker compose start k8s-sample     # 恢复后重新核对 -> complete_consistent
+
+services:
+  k8s-sample:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: shard-gate:latest
+    # 用同一镜像启动本地 Kubernetes API 样例端
+    command: ["uvicorn", "mock_k8s.server:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      DEMO_MODE: "1"
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3); sys.exit(0 if r.status==200 else 1)"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  shard-verify-api:
+    image: shard-gate:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      k8s-sample:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      # 容器网络内通过服务名访问样例 K8s API
+      K8S_API_BASE: "http://k8s-sample:8080"
+      K8S_TIMEOUT_SECONDS: "5"
+      DB_PATH: "/data/shard_verify.db"
+      ADMIN_RESET_ENABLED: "1"
+      DEMO_MODE: "1"
+    volumes:
+      - shard-verify-data:/data
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3); sys.exit(0 if r.status==200 else 1)"
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  # 一次性演示容器：跑完三个场景并输出断言汇总后退出。
+  demo:
+    image: shard-gate:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["demo"]
+    depends_on:
+      shard-verify-api:
+        condition: service_healthy
+      k8s-sample:
+        condition: service_healthy
+    environment:
+      SHARD_API_BASE: "http://shard-verify-api:8000"
+      MOCK_BASE: "http://k8s-sample:8080"
+    command: ["python", "scripts/demo.py"]
+    restart: "no"
+
+volumes:
+  shard-verify-data:
