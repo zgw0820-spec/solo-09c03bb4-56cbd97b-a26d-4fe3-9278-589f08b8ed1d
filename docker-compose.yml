@@ -48,6 +48,8 @@ services:
       # 容器网络内通过服务名访问样例 K8s API
       K8S_API_BASE: "http://k8s-sample:8080"
       K8S_TIMEOUT_SECONDS: "5"
+      # 交接 PATCH 的回包超时；demo_handover 注入 8s 延迟故障以演示“超时待确认”
+      K8S_WRITE_TIMEOUT_SECONDS: "3"
       DB_PATH: "/data/shard_verify.db"
       ADMIN_RESET_ENABLED: "1"
       DEMO_MODE: "1"
@@ -81,6 +83,26 @@ services:
       SHARD_API_BASE: "http://shard-verify-api:8000"
       MOCK_BASE: "http://k8s-sample:8080"
     command: ["python", "scripts/demo.py"]
+    restart: "no"
+
+  # 一次性交接演示容器：跑名额交接的完整断言（延迟退出 / 超时待确认 / 续办 / 锁 / UID 停止）。
+  demo-handover:
+    image: shard-gate:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["demo", "handover-demo"]
+    depends_on:
+      shard-verify-api:
+        condition: service_healthy
+      k8s-sample:
+        condition: service_healthy
+    environment:
+      SHARD_API_BASE: "http://shard-verify-api:8000"
+      MOCK_BASE: "http://k8s-sample:8080"
+      # API 的 K8S_WRITE_TIMEOUT_SECONDS=3，脚本会自动把故障延迟取到 >=8s
+      HANDOVER_FAULT_DELAY: "8"
+    command: ["python", "scripts/demo_handover.py"]
     restart: "no"
 
 volumes:

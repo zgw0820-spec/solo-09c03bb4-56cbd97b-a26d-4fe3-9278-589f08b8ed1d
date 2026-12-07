@@ -41,6 +41,8 @@ class Settings:
     db_path: str = os.environ.get("DB_PATH", "data/shard_verify.db")
     k8s_api_base: str = os.environ.get("K8S_API_BASE", "http://127.0.0.1:8080").rstrip("/")
     k8s_timeout_seconds: float = _env_float("K8S_TIMEOUT_SECONDS", 5.0)
+    # 交接写入（PATCH parallelism）的回包超时；超时后批次标为待确认并按集群实况对账。
+    k8s_write_timeout_seconds: float = _env_float("K8S_WRITE_TIMEOUT_SECONDS", 4.0)
     k8s_bearer_token: str | None = os.environ.get("K8S_BEARER_TOKEN") or _read_service_account_token()
     k8s_ca_file: str | None = _default_ca_file()
     # 样例/演示用途：允许清空暂存区。生产环境可置 0 关闭。

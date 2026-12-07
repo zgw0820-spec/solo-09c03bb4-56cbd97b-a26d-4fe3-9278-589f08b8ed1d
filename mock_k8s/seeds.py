@@ -4,10 +4,14 @@
 ownerReferences、job-name/controller-uid 标签、job-completion-index 注解、
 containerStatuses），供核对服务像访问真实集群一样读取。
 
-三个场景：
+三个核对场景：
 - late  : 3 个索引全部成功且 Job 已 Complete，用于“迟报补齐”；
 - retry : 索引 0 存在两个都 Succeeded 的重试 Pod 且摘要来源不同，用于“同索引重试冲突”；
 - gap   : Job 标记 Complete 但索引 2 只有 Failed Pod，用于“完成态仍逐索引核验”。
+
+另有 handover 场景：low-priority-build（源，parallelism=6，含可触发延迟退出的
+Running Pod）与 artifact-check（目标制品检查，parallelism=2）两个在运行的
+Indexed Job，用于并行名额交接 API 的端到端演示。
 """
 
 from __future__ import annotations
@@ -122,6 +126,8 @@ def make_pod(
     index_annotation: bool = True,
     extra_labels: dict[str, str] | None = None,
     extra_annotations: dict[str, str] | None = None,
+    deletion_timestamp: str | None = None,
+    grace_period_seconds: int | None = None,
 ) -> dict[str, Any]:
     if phase == "Succeeded":
         terminated: dict[str, Any] = {
@@ -199,6 +205,12 @@ def make_pod(
             "labels": labels,
             "annotations": annotations,
             "ownerReferences": _owner_ref(job_name, job_uid),
+            **({"deletionTimestamp": deletion_timestamp} if deletion_timestamp else {}),
+            **(
+                {"deletionGracePeriodSeconds": grace_period_seconds}
+                if grace_period_seconds is not None
+                else {}
+            ),
         },
         "spec": {
             "volumes": [{"name": "shard-data", "emptyDir": {}}],
@@ -359,6 +371,88 @@ SCENARIO_BUILDERS = {
     "retry": _retry_scenario,
     "gap": _gap_scenario,
 }
+
+
+def _handover_scenario() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """名额交接演示场景：一个低优先级源 Job 与一个制品检查目标 Job，均在运行。
+
+    源 ``low-priority-build``：completions=12、当前 parallelism=6（原上限），
+    5 个 Running Pod（索引 0..4；演示中会把其中索引 3/4 置为“退出中”延迟退出），
+    另有索引 8/9 已 Succeeded。
+    目标 ``artifact-check``：completions=6、parallelism=2，2 个 Running Pod。
+
+    数字设计使占用口径 ``max(parallelism, 未结束 Pod 数)`` 在分批降限过程中
+    可被直接观察：例如源降到 parallelism=4 时若两个退出中 Pod 尚未结束，
+    未结束 Pod 仍为 5，占用数为 max(4, 5)=5。
+    """
+    src_uid = "44444444-aaaa-4444-8444-444444444404"
+    tgt_uid = "55555555-bbbb-4555-8555-555555555505"
+
+    source = make_job(
+        name="low-priority-build",
+        uid=src_uid,
+        completions=12,
+        parallelism=6,
+        active=5,
+        succeeded=2,
+        failed=0,
+        complete=False,
+        created="2026-12-07T04:00:00Z",
+    )
+    target = make_job(
+        name="artifact-check",
+        uid=tgt_uid,
+        completions=6,
+        parallelism=2,
+        active=2,
+        succeeded=0,
+        failed=0,
+        complete=False,
+        created="2026-12-07T04:05:00Z",
+    )
+
+    pods: list[dict[str, Any]] = []
+    for i in range(5):
+        pods.append(
+            make_pod(
+                name=f"low-build-{i}",
+                uid=f"44444444-0000-4000-8000-{i + 1:012d}",
+                job_name="low-priority-build",
+                job_uid=src_uid,
+                index=i,
+                phase="Running",
+                started=f"2026-12-07T04:01:{i:02d}Z",
+            )
+        )
+    for i, idx in ((8, 8), (9, 9)):
+        pods.append(
+            make_pod(
+                name=f"low-build-{idx}",
+                uid=f"44444444-0000-4000-8000-{idx:012d}",
+                job_name="low-priority-build",
+                job_uid=src_uid,
+                index=idx,
+                phase="Succeeded",
+                started=f"2026-12-07T04:02:{i:02d}Z",
+                finished=f"2026-12-07T04:20:{i:02d}Z",
+            )
+        )
+    for i in range(2):
+        pods.append(
+            make_pod(
+                name=f"artifact-check-{i}",
+                uid=f"55555555-0000-4000-8000-{i + 1:012d}",
+                job_name="artifact-check",
+                job_uid=tgt_uid,
+                index=i,
+                phase="Running",
+                started=f"2026-12-07T04:06:{i:02d}Z",
+            )
+        )
+    return [source, target], pods
+
+
+SCENARIO_BUILDERS["handover"] = _handover_scenario
 
 
 def build_state(scenario: str = "all") -> dict[str, Any]:

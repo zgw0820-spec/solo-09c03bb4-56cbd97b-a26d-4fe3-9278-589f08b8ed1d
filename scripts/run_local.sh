@@ -10,6 +10,8 @@ cd "$ROOT"
 export DB_PATH="${DB_PATH:-$ROOT/data/shard_verify.db}"
 export K8S_API_BASE="${K8S_API_BASE:-http://127.0.0.1:8080}"
 export K8S_TIMEOUT_SECONDS="${K8S_TIMEOUT_SECONDS:-5}"
+# 交接写入回包超时：demo_handover 默认注入 8s 延迟故障，3s 可稳定触发“超时待确认”
+export K8S_WRITE_TIMEOUT_SECONDS="${K8S_WRITE_TIMEOUT_SECONDS:-3}"
 
 mkdir -p "$ROOT/data" "$ROOT/logs"
 
@@ -35,7 +37,8 @@ for i in $(seq 1 30); do
      && curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
     echo "两个服务均已就绪。"
     echo "  API 文档: http://127.0.0.1:8000/docs"
-    echo "  演示脚本: python3 scripts/demo.py"
+    echo "  核对演示: python3 scripts/demo.py"
+    echo "  交接演示: python3 scripts/demo_handover.py"
     echo "  日志目录: $ROOT/logs/"
     echo "按 Ctrl+C 停止。"
     wait
